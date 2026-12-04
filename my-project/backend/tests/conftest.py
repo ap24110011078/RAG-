@@ -35,12 +35,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.types import ARRAY
 
 from app import app
+from app.api.chat import get_chat_embedding_provider, get_chat_llm_provider
 from app.core.security import create_access_token
 from app.db.base import Base
 from app.db.models import User
 from app.db.session import get_db_session
 from app.storage import LocalStorage, get_storage
 from app.tasks.celery_app import celery_client
+from tests.fake_providers import DeterministicEmbeddingProvider, StubLLMProvider
 from tests.fake_session import FakeAsyncSession
 
 MOCK_TASK_ID = "00000000-0000-0000-0000-000000000001"
@@ -104,6 +106,13 @@ def infra(tmp_path: Path) -> Iterator[TestInfrastructure]:
 
     app.dependency_overrides[get_db_session] = override_get_db_session
     app.dependency_overrides[get_storage] = lambda: storage
+    # Chat tests exercise the real pipeline and routes, but never download
+    # embedding weights or call Gemini.  Individual tests can override these
+    # again with a more specific fake.
+    app.dependency_overrides[get_chat_embedding_provider] = (
+        lambda: DeterministicEmbeddingProvider()
+    )
+    app.dependency_overrides[get_chat_llm_provider] = lambda: StubLLMProvider()
 
     try:
         with patch.object(celery_client, "send_task", return_value=mock_result) as send_task:
@@ -111,6 +120,8 @@ def infra(tmp_path: Path) -> Iterator[TestInfrastructure]:
     finally:
         app.dependency_overrides.pop(get_db_session, None)
         app.dependency_overrides.pop(get_storage, None)
+        app.dependency_overrides.pop(get_chat_embedding_provider, None)
+        app.dependency_overrides.pop(get_chat_llm_provider, None)
         engine.dispose()
 
 

@@ -45,8 +45,36 @@ class Settings(BaseSettings):
     storage_path: str = Field(default="./storage", alias="STORAGE_PATH")
 
     # LLM / Embeddings
+    llm_provider: str = Field(default="gemini", alias="LLM_PROVIDER")
     gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")
+    gemini_model: str = Field(default="gemini-2.0-flash", alias="GEMINI_MODEL")
+    gemini_api_base_url: str = Field(
+        default="https://generativelanguage.googleapis.com/v1beta",
+        alias="GEMINI_API_BASE_URL",
+    )
+    gemini_temperature: float = Field(default=0.2, ge=0.0, le=2.0, alias="GEMINI_TEMPERATURE")
+    gemini_max_output_tokens: int = Field(
+        default=1024,
+        ge=1,
+        alias="GEMINI_MAX_OUTPUT_TOKENS",
+    )
+    gemini_timeout_seconds: float = Field(default=30.0, gt=0.0, alias="GEMINI_TIMEOUT_SECONDS")
     embedding_model: str = Field(default="BAAI/bge-small-en-v1.5", alias="EMBEDDING_MODEL")
+
+    # Chat / retrieval pipeline
+    chat_top_k: int = Field(default=5, ge=1, le=50, alias="CHAT_TOP_K")
+    chat_max_citations: int = Field(default=8, ge=1, le=50, alias="CHAT_MAX_CITATIONS")
+    chat_max_evidence_chars: int = Field(
+        default=12_000,
+        ge=500,
+        alias="CHAT_MAX_EVIDENCE_CHARS",
+    )
+    conversation_history_limit: int = Field(
+        default=20,
+        ge=1,
+        le=200,
+        alias="CONVERSATION_HISTORY_LIMIT",
+    )
 
     # Logging
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")

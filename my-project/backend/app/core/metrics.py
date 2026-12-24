@@ -18,11 +18,11 @@ from typing import Any, Generator
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
+    REGISTRY,
     CollectorRegistry,
     Counter,
     Gauge,
     Histogram,
-    REGISTRY,
     generate_latest,
 )
 
@@ -106,6 +106,37 @@ CELERY_TASK_DURATION_SECONDS = Histogram(
     "Celery task execution duration in seconds",
     ["task_name"],
     buckets=TASK_DURATION_BUCKETS,
+)
+
+RETRIEVAL_LATENCY_SECONDS = Histogram(
+    "retrieval_latency_seconds",
+    "Retrieval pipeline latency in seconds",
+    ["operation"],
+    buckets=HTTP_DURATION_BUCKETS,
+)
+
+DOCUMENT_PROCESSING_DURATION_SECONDS = Histogram(
+    "document_processing_duration_seconds",
+    "Document processing pipeline duration in seconds",
+    ["status"],
+    buckets=TASK_DURATION_BUCKETS,
+)
+
+DOCUMENT_PROCESSING_FAILURES_TOTAL = Counter(
+    "document_processing_failures_total",
+    "Total failed document processing runs",
+)
+
+EVALUATION_CASES_TOTAL = Counter(
+    "evaluation_cases_total",
+    "Total evaluation cases by outcome",
+    ["status"],
+)
+
+EVALUATION_SCORE = Histogram(
+    "evaluation_case_score",
+    "Evaluation case score distribution",
+    buckets=(0.0, 0.25, 0.5, 0.75, 1.0),
 )
 
 
@@ -286,3 +317,31 @@ def get_metrics_snapshot(registry: CollectorRegistry = REGISTRY) -> bytes:
 def get_metrics_content_type() -> str:
     """Return the HTTP Content-Type for Prometheus metrics."""
     return CONTENT_TYPE_LATEST
+
+
+def observe_retrieval_latency(operation: str, duration_seconds: float) -> None:
+    """Record retrieval latency without high-cardinality labels."""
+    try:
+        RETRIEVAL_LATENCY_SECONDS.labels(operation=operation).observe(duration_seconds)
+    except Exception:
+        logger.debug("metric_observe_failed", metric="retrieval_latency_seconds")
+
+
+def observe_document_processing(status: str, duration_seconds: float) -> None:
+    """Record document processing duration by terminal status and count failures."""
+    try:
+        DOCUMENT_PROCESSING_DURATION_SECONDS.labels(status=status).observe(duration_seconds)
+        if status == "failed":
+            DOCUMENT_PROCESSING_FAILURES_TOTAL.inc()
+    except Exception:
+        logger.debug("metric_observe_failed", metric="document_processing_duration_seconds")
+
+
+def record_evaluation_result(status: str, score: float | None = None) -> None:
+    """Record evaluation outcome/score (no case/user identifiers)."""
+    try:
+        EVALUATION_CASES_TOTAL.labels(status=status).inc()
+        if score is not None:
+            EVALUATION_SCORE.observe(float(score))
+    except Exception:
+        logger.debug("metric_observe_failed", metric="evaluation_cases_total")

@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_user, oauth2_scheme
+from app.api.dependencies import get_current_user
 from app.db.models import User
 from app.db.session import get_db_session
 from app.services.auth_service import (
@@ -42,14 +42,14 @@ class RegisterRequest(BaseModel):
     """Payload for user registration."""
 
     email: EmailStr
-    password: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=8, max_length=128)
 
 
 class LoginRequest(BaseModel):
     """Payload for user login."""
 
     email: EmailStr
-    password: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class TokenResponse(BaseModel):

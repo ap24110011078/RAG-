@@ -85,6 +85,12 @@ class DocumentStatusResponse(BaseModel):
     processed_at: datetime | None = None
 
 
+class DocumentRetryResponse(DocumentResponse):
+    """Retry acknowledgement for a failed document."""
+
+    task_id: str | None = None
+
+
 # ===========================================================================
 # Endpoints
 # ===========================================================================
@@ -111,6 +117,9 @@ async def upload_document(
     storage, and enqueueing are delegated to ``document_service``.
     """
     content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        from app.core.exceptions import FileValidationError
+        raise FileValidationError("File exceeds maximum allowed size of 25 MB")
     try:
         outcome = await document_service.upload_document(
             db,
@@ -209,3 +218,20 @@ async def delete_document(
     owner can delete; foreign documents yield 403, missing/deleted 404.
     """
     await document_service.soft_delete_document(db, document)
+
+
+@router.post(
+    "/{document_id}/retry",
+    response_model=DocumentRetryResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Retry a failed document",
+)
+async def retry_document(
+    document: Annotated[Document, Depends(get_owned_document)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> DocumentRetryResponse:
+    """Requeue a failed document for processing (owner-only)."""
+    outcome = await document_service.retry_document(db, document)
+    payload = DocumentRetryResponse.model_validate(outcome.document)
+    payload.task_id = outcome.task_id
+    return payload

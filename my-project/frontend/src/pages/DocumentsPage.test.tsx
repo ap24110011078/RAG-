@@ -98,7 +98,7 @@ describe("DocumentsPage", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("deletes a document and refreshes the list", async () => {
+  it("deletes a document after confirmation and refreshes the list", async () => {
     const document = makeDocument();
     mockedList
       .mockResolvedValueOnce(makeList([document]))
@@ -111,6 +111,9 @@ describe("DocumentsPage", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Delete annual-report.pdf" }),
     );
+    expect(mockedDelete).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete document" }));
 
     await waitFor(() =>
       expect(mockedDelete).toHaveBeenCalledWith(document.id),
@@ -129,9 +132,58 @@ describe("DocumentsPage", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Delete annual-report.pdf" }),
     );
+    fireEvent.click(screen.getByRole("button", { name: "Delete document" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Delete failed");
     expect(screen.getByText("annual-report.pdf")).toBeInTheDocument();
+  });
+
+  it("does not submit duplicate deletes while a delete request is in flight", async () => {
+    const document = makeDocument();
+    let resolveDelete: (() => void) | undefined;
+    mockedList
+      .mockResolvedValueOnce(makeList([document]))
+      .mockResolvedValueOnce(makeList([]));
+    mockedDelete.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+
+    render(<DocumentsPage />);
+
+    expect(await screen.findByText("annual-report.pdf")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete annual-report.pdf" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete document" }));
+
+    await waitFor(() => expect(mockedDelete).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: "Delete annual-report.pdf" })).toBeDisabled();
+
+    resolveDelete?.();
+    expect(await screen.findByText("No documents yet")).toBeInTheDocument();
+  });
+
+  it("moves to the previous page when the last document on a later page is deleted", async () => {
+    const pageTwoDoc = makeDocument({ id: "doc-2", filename: "second.pdf" });
+    const pageOneDoc = makeDocument({ id: "doc-1", filename: "first.pdf" });
+    mockedList
+      .mockResolvedValueOnce(makeList([makeDocument({ id: "doc-x", filename: "filler.pdf" })], { total: 21, page: 1 }))
+      .mockResolvedValueOnce(makeList([pageTwoDoc], { total: 21, page: 2, page_size: 20 }))
+      .mockResolvedValueOnce(makeList([pageOneDoc], { total: 20, page: 1, page_size: 20 }));
+    mockedDelete.mockResolvedValue(undefined);
+
+    render(<DocumentsPage />);
+    expect(await screen.findByText("filler.pdf")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("second.pdf")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete second.pdf" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete document" }));
+
+    await waitFor(() => expect(mockedDelete).toHaveBeenCalledWith("doc-2"));
+    expect(await screen.findByText("first.pdf")).toBeInTheDocument();
+    expect(mockedList).toHaveBeenNthCalledWith(3, 1, 20);
   });
 
   it("paginates when more than one page of documents exists", async () => {

@@ -52,6 +52,7 @@ export interface RetrievalMetadata {
 export interface Conversation {
   id: string;
   title: string | null;
+  document_scope: string[] | null;
   created_at: string;
   updated_at: string;
 }
@@ -240,12 +241,27 @@ export async function listConversationMessages(
 export async function sendConversationMessage(
   conversationId: string,
   content: string,
+  documentIds: string[] = [],
 ): Promise<ConversationMessageResponse> {
   return request<ConversationMessageResponse>(
     `/conversations/${encodeURIComponent(conversationId)}/messages`,
     {
       method: "POST",
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, document_ids: documentIds }),
+    },
+  );
+}
+
+/** Update the document scope for a conversation. Use null to clear scope. */
+export async function updateConversationScope(
+  conversationId: string,
+  documentScope: string[] | null,
+): Promise<Conversation> {
+  return request<Conversation>(
+    `/conversations/${encodeURIComponent(conversationId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ document_scope: documentScope }),
     },
   );
 }

@@ -192,12 +192,21 @@ class Document(Base):
         index=True,
     )
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    failure_metadata: Mapped[Optional[dict]] = mapped_column(
+        "failure_metadata",
+        JSON,
+        nullable=True,
+        comment="Structured safe processing failure metadata (no secrets/stack traces)",
+    )
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
     )
     processed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    failed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -662,5 +671,70 @@ class EvaluationCase(Base):
         "last_run_details", JSON, nullable=True
     )
 
+    runs: Mapped[list["EvaluationRun"]] = relationship(
+        "EvaluationRun",
+        back_populates="evaluation_case",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
     def __repr__(self) -> str:  # pragma: no cover
         return f"<EvaluationCase id={self.id} name={self.name!r}>"
+
+
+# ============================================================================
+# EvaluationRun
+# ============================================================================
+
+
+class EvaluationRun(Base):
+    """Persisted outcome of a single evaluation case execution (T070).
+
+    Stores run identification (id), timestamps (created_at), status, and
+    structured metric/details payloads so retrieval/answer quality can be
+    audited over time without relying on denormalised last-run fields alone.
+    """
+
+    __tablename__ = "evaluation_runs"
+
+    __table_args__ = (
+        Index("ix_evaluation_runs_case_created", "evaluation_case_id", "created_at"),
+    )
+
+    evaluation_case_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("evaluation_cases.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    case_name: Mapped[str] = mapped_column(
+        String(256),
+        nullable=False,
+        index=True,
+        comment="Stable case identifier captured at run time",
+    )
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        comment="PASSED | FAILED | ERROR",
+    )
+    score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    metrics: Mapped[Optional[dict]] = mapped_column(
+        "metrics",
+        JSON,
+        nullable=True,
+        comment="Retrieval/answer quality metric values for this run",
+    )
+    details: Mapped[Optional[dict]] = mapped_column(
+        "details",
+        JSON,
+        nullable=True,
+        comment="Structured run details (answer, citations, errors, diagnostics)",
+    )
+
+    evaluation_case: Mapped[Optional[EvaluationCase]] = relationship(
+        "EvaluationCase", back_populates="runs"
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return f"<EvaluationRun id={self.id} case={self.case_name!r} status={self.status!r}>"

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+﻿import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
@@ -13,21 +13,30 @@ import {
   listConversationMessages,
   listConversations,
   sendConversationMessage,
+  updateConversationScope,
   type ChatMessage,
   type Conversation,
 } from "../services/chat";
+import { listDocuments, type DocumentRecord } from "../services/documents";
 
 vi.mock("../services/chat", () => ({
   createConversation: vi.fn(),
   listConversationMessages: vi.fn(),
   listConversations: vi.fn(),
   sendConversationMessage: vi.fn(),
+  updateConversationScope: vi.fn(),
+}));
+
+vi.mock("../services/documents", () => ({
+  listDocuments: vi.fn(),
 }));
 
 const mockedListConversations = vi.mocked(listConversations);
 const mockedListMessages = vi.mocked(listConversationMessages);
 const mockedCreateConversation = vi.mocked(createConversation);
 const mockedSendMessage = vi.mocked(sendConversationMessage);
+const mockedUpdateScope = vi.mocked(updateConversationScope);
+const mockedListDocuments = vi.mocked(listDocuments);
 
 function makeConversation(
   overrides: Partial<Conversation> = {},
@@ -35,6 +44,7 @@ function makeConversation(
   return {
     id: "11111111-1111-1111-1111-111111111111",
     title: "Quarterly review",
+    document_scope: null,
     created_at: "2026-05-01T09:00:00Z",
     updated_at: "2026-05-01T09:05:00Z",
     ...overrides,
@@ -69,6 +79,21 @@ function makeMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
   };
 }
 
+function makeDocument(overrides: Partial<DocumentRecord> = {}): DocumentRecord {
+  return {
+    id: "doc-1",
+    filename: "annual-report.pdf",
+    content_hash: "hash-1",
+    status: "APPROVED",
+    mime_type: "application/pdf",
+    file_size_bytes: 1024,
+    uploaded_at: "2026-05-01T08:00:00Z",
+    processed_at: "2026-05-01T08:01:00Z",
+    error_message: null,
+    ...overrides,
+  };
+}
+
 function listResult(items: Conversation[]) {
   return {
     items,
@@ -83,9 +108,17 @@ beforeEach(() => {
   mockedListMessages.mockReset();
   mockedCreateConversation.mockReset();
   mockedSendMessage.mockReset();
+  mockedUpdateScope.mockReset();
+  mockedListDocuments.mockReset();
 
   mockedListConversations.mockResolvedValue(listResult([]));
   mockedListMessages.mockResolvedValue({ items: [], total: 0 });
+  mockedListDocuments.mockResolvedValue({
+    items: [makeDocument(), makeDocument({ id: "doc-2", filename: "budget.pdf" })],
+    total: 2,
+    page: 1,
+    page_size: 100,
+  });
 });
 
 afterEach(() => {
@@ -129,6 +162,7 @@ describe("ChatPage", () => {
     const second = makeConversation({
       id: "22222222-2222-2222-2222-222222222222",
       title: "Risk analysis",
+      document_scope: ["doc-2"],
     });
     mockedListConversations.mockResolvedValue(listResult([first, second]));
     mockedListMessages.mockImplementation(async (conversationId) => {
@@ -169,6 +203,7 @@ describe("ChatPage", () => {
     expect(
       await screen.findByText("Risk exposure is limited [1]."),
     ).toBeInTheDocument();
+    expect(await screen.findByText("budget.pdf")).toBeInTheDocument();
     expect(mockedListMessages).toHaveBeenLastCalledWith(second.id);
   });
 
@@ -232,7 +267,104 @@ describe("ChatPage", () => {
     expect(mockedSendMessage).toHaveBeenCalledWith(
       conversation.id,
       "How did revenue change?",
+      [],
     );
+  });
+
+  it("updates and clears conversation scope while keeping loaded messages", async () => {
+    const conversation = makeConversation();
+    const question = makeMessage({
+      id: "user-1",
+      role: "user",
+      content: "What happened to revenue?",
+      citations: [],
+    });
+    const answer = makeMessage();
+    mockedListConversations.mockResolvedValue(listResult([conversation]));
+    mockedListMessages.mockResolvedValue({ items: [question, answer], total: 2 });
+    mockedUpdateScope
+      .mockResolvedValueOnce({ ...conversation, document_scope: ["doc-2"] })
+      .mockResolvedValueOnce({ ...conversation, document_scope: null });
+
+    render(<ChatPage />);
+
+    expect(await screen.findByText("What happened to revenue?")).toBeInTheDocument();
+
+    fireEvent.change(await screen.findByLabelText("Add document to scope"), {
+      target: { value: "doc-2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    await waitFor(() => {
+      expect(mockedUpdateScope).toHaveBeenCalledWith(conversation.id, ["doc-2"]);
+    });
+    expect(screen.getByText("budget.pdf")).toBeInTheDocument();
+    expect(screen.getByText("What happened to revenue?")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use all documents" }));
+
+    await waitFor(() => {
+      expect(mockedUpdateScope).toHaveBeenLastCalledWith(conversation.id, null);
+    });
+    expect(screen.getByText("Searching all your documents.")).toBeInTheDocument();
+    expect(screen.getByText("Revenue increased by ten percent [1].")).toBeInTheDocument();
+  });
+
+  it("sends messages using the selected scope", async () => {
+    const conversation = makeConversation({ document_scope: ["doc-2"] });
+    mockedListConversations.mockResolvedValue(listResult([conversation]));
+    mockedSendMessage.mockResolvedValue({
+      conversation_id: conversation.id,
+      answer: "Scoped answer [1].",
+      content: "Scoped answer [1].",
+      standalone_query: "What is the budget?",
+      citations: [],
+      retrieval: { evidence_count: 1 },
+      user_message: makeMessage({
+        id: "user-scoped",
+        role: "user",
+        content: "What is the budget?",
+        citations: [],
+      }),
+      assistant_message: makeMessage({
+        id: "assistant-scoped",
+        content: "Scoped answer [1].",
+        citations: [],
+      }),
+    });
+
+    render(<ChatPage />);
+
+    expect(await screen.findByText("budget.pdf")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Ask a question"), {
+      target: { value: "What is the budget?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockedSendMessage).toHaveBeenCalledWith(
+        conversation.id,
+        "What is the budget?",
+        ["doc-2"],
+      );
+    });
+  });
+
+  it("shows removed scoped documents cleanly and allows removal", async () => {
+    const conversation = makeConversation({ document_scope: ["missing-doc"] });
+    mockedListConversations.mockResolvedValue(listResult([conversation]));
+    mockedUpdateScope.mockResolvedValue({ ...conversation, document_scope: null });
+
+    render(<ChatPage />);
+
+    expect(await screen.findByText("Unavailable document (removed)")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove Unavailable document from scope" }),
+    );
+
+    await waitFor(() => {
+      expect(mockedUpdateScope).toHaveBeenCalledWith(conversation.id, null);
+    });
   });
 
   it("creates a conversation automatically before sending without one", async () => {
@@ -276,6 +408,7 @@ describe("ChatPage", () => {
     expect(mockedSendMessage).toHaveBeenCalledWith(
       created.id,
       "What are the findings?",
+      [],
     );
   });
 

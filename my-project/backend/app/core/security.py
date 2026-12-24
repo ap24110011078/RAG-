@@ -28,6 +28,8 @@ def hash_password(password: str) -> str:
     """
     if not password:
         raise ValueError("Password must not be empty")
+    if len(password) > 128:
+        raise ValueError("Password is too long")
     return _password_context.hash(password)
 
 

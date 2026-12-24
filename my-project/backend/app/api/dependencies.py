@@ -160,7 +160,13 @@ def validate_file_upload(
     if not filename or not filename.strip():
         raise FileValidationError("Filename must not be empty")
 
-    lower_name = filename.strip().lower()
+    normalized_name = filename.strip()
+    if len(normalized_name) > 255:
+        raise FileValidationError("Filename is too long")
+    if "/" in normalized_name or "\\" in normalized_name or "\x00" in normalized_name:
+        raise FileValidationError("Filename contains invalid characters")
+
+    lower_name = normalized_name.lower()
     if not any(lower_name.endswith(ext) for ext in allowed_extensions):
         allowed_str = ", ".join(allowed_extensions)
         raise FileValidationError(

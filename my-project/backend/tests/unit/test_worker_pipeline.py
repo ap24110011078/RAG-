@@ -191,6 +191,15 @@ async def test_pipeline_marks_failed_when_embedding_fails(
     stored = reload_document(infra, document.id)
     assert stored is not None
     assert stored.status == DocumentStatus.FAILED
+    assert stored.error_message is not None
+    assert "embedding backend offline" in stored.error_message
+    assert "Traceback" not in stored.error_message
+    assert isinstance(stored.failure_metadata, dict)
+    assert stored.failure_metadata.get("stage") == "processing"
+    assert stored.failure_metadata.get("error_type") == "RuntimeError"
+    assert stored.failure_metadata.get("task_id") is None
+    assert stored.failed_at is not None
+    assert stored.failure_metadata.get("history") == []
 
 
 @pytest.mark.asyncio

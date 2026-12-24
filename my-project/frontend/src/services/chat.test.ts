@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+﻿import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ChatApiError,
   createConversation,
@@ -6,6 +6,7 @@ import {
   listConversations,
   sendChatQuery,
   sendConversationMessage,
+  updateConversationScope,
 } from "./chat";
 import { ACCESS_TOKEN_STORAGE_KEY } from "./documents";
 
@@ -66,6 +67,7 @@ describe("chat API client", () => {
       jsonResponse({
         id: "conversation-1",
         title: "Quarterly review",
+        document_scope: null,
         created_at: "2026-05-01T09:00:00Z",
         updated_at: "2026-05-01T09:00:00Z",
       }),
@@ -123,6 +125,7 @@ describe("chat API client", () => {
     const result = await sendConversationMessage(
       "conversation-1",
       "How did revenue change?",
+      ["doc-1"],
     );
 
     expect(result.assistant_message.id).toBe("message-2");
@@ -130,7 +133,47 @@ describe("chat API client", () => {
       `${API_BASE}/conversations/conversation-1/messages`,
     );
     expect(fetchMock.mock.calls[0][1]?.body).toBe(
-      JSON.stringify({ content: "How did revenue change?" }),
+      JSON.stringify({ content: "How did revenue change?", document_ids: ["doc-1"] }),
+    );
+  });
+
+  it("updates conversation scope with PATCH", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: "conversation-1",
+        title: "Quarterly review",
+        document_scope: ["doc-1", "doc-2"],
+        created_at: "2026-05-01T09:00:00Z",
+        updated_at: "2026-05-01T09:10:00Z",
+      }),
+    );
+
+    const result = await updateConversationScope("conversation-1", ["doc-1", "doc-2"]);
+
+    expect(result.document_scope).toEqual(["doc-1", "doc-2"]);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API_BASE}/conversations/conversation-1`);
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("PATCH");
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({ document_scope: ["doc-1", "doc-2"] }),
+    );
+  });
+
+  it("clears conversation scope with PATCH null", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: "conversation-1",
+        title: "Quarterly review",
+        document_scope: null,
+        created_at: "2026-05-01T09:00:00Z",
+        updated_at: "2026-05-01T09:10:00Z",
+      }),
+    );
+
+    const result = await updateConversationScope("conversation-1", null);
+
+    expect(result.document_scope).toBeNull();
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({ document_scope: null }),
     );
   });
 

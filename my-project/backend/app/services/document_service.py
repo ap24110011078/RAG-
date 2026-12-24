@@ -50,6 +50,68 @@ logger = get_logger(__name__)
 # Constant for the document processing task name across backend and worker (T016)
 DOCUMENT_PROCESSING_TASK = "tasks.document_processing.process_document"
 
+
+def _safe_failure_message(message: str | None, *, fallback: str = "Document processing failed") -> str:
+    text = " ".join(str(message or "").split()).strip()
+    if not text:
+        return fallback
+    # Keep messages actionable but bounded; never propagate stack traces/blobs.
+    return text[:500]
+
+
+def _build_failure_metadata(
+    *,
+    message: str,
+    stage: str | None = None,
+    task_id: str | None = None,
+    error_type: str | None = None,
+    previous: dict[str, Any] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    now = datetime.now(UTC).isoformat()
+    history: list[dict[str, Any]] = []
+    if isinstance(previous, dict):
+        prior_history = previous.get("history")
+        if isinstance(prior_history, list):
+            for item in prior_history[-4:]:
+                if isinstance(item, dict):
+                    history.append({
+                        "message": _safe_failure_message(item.get("message")),
+                        "stage": item.get("stage"),
+                        "task_id": item.get("task_id"),
+                        "error_type": item.get("error_type"),
+                        "occurred_at": item.get("occurred_at"),
+                    })
+        # preserve the last failure as a history entry when retrying/failing again
+        if previous.get("message") or previous.get("error_type"):
+            history.append({
+                "message": _safe_failure_message(previous.get("message")),
+                "stage": previous.get("stage"),
+                "task_id": previous.get("task_id"),
+                "error_type": previous.get("error_type"),
+                "occurred_at": previous.get("occurred_at"),
+            })
+    # dedupe consecutive identical entries
+    compact: list[dict[str, Any]] = []
+    for item in history:
+        if not compact or compact[-1] != item:
+            compact.append(item)
+    payload: dict[str, Any] = {
+        "message": _safe_failure_message(message),
+        "stage": stage,
+        "task_id": task_id,
+        "error_type": error_type,
+        "occurred_at": now,
+        "history": compact[-5:],
+    }
+    if extra:
+        for key, value in extra.items():
+            if value is None:
+                continue
+            if isinstance(value, (str, int, float, bool)):
+                payload[key] = value
+    return payload
+
 # Allowed status transitions (T025, spec FR-005, plan.md §9).
 # Lifecycle: UPLOADED → PROCESSING → APPROVED | FAILED; FAILED → PROCESSING
 # is reserved for the retry path (implemented with T061).
@@ -290,16 +352,20 @@ class DocumentService:
         try:
             task_id = self.enqueue_document_processing(document.id)
         except Exception as exc:
-            await self.mark_failed(db, document, f"Failed to enqueue processing: {exc}")
+            safe_message = "Document was stored but processing could not be scheduled. Please retry later."
+            await self.mark_failed(
+                db,
+                document,
+                safe_message,
+                stage="enqueue",
+                error_type=type(exc).__name__,
+            )
             logger.error(
                 "document_processing_enqueue_failed",
                 document_id=str(document.id),
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
-            raise ServiceUnavailableError(
-                "Document stored but background processing could not be scheduled; "
-                "use the retry endpoint once the worker is available"
-            ) from exc
+            raise ServiceUnavailableError(safe_message) from exc
 
         logger.info(
             "document_uploaded",
@@ -355,6 +421,10 @@ class DocumentService:
         new_status: DocumentStatus,
         *,
         error_message: str | None = None,
+        failure_stage: str | None = None,
+        failure_task_id: str | None = None,
+        failure_error_type: str | None = None,
+        failure_extra: dict[str, Any] | None = None,
     ) -> Document:
         """Transition a document to ``new_status`` and persist it.
 
@@ -370,10 +440,31 @@ class DocumentService:
         document.status = new_status
         if new_status is DocumentStatus.APPROVED:
             document.processed_at = datetime.now(UTC)
-        if new_status is DocumentStatus.FAILED:
-            document.error_message = error_message
-        if new_status is DocumentStatus.PROCESSING:
+            document.failed_at = None
             document.error_message = None
+            # Keep failure history for audit/debugging; do not expose via API.
+        if new_status is DocumentStatus.FAILED:
+            safe_message = _safe_failure_message(error_message)
+            document.error_message = safe_message
+            document.failed_at = datetime.now(UTC)
+            document.failure_metadata = _build_failure_metadata(
+                message=safe_message,
+                stage=failure_stage,
+                task_id=failure_task_id,
+                error_type=failure_error_type,
+                previous=document.failure_metadata if isinstance(document.failure_metadata, dict) else None,
+                extra=failure_extra,
+            )
+        if new_status is DocumentStatus.PROCESSING:
+            # Preserve prior failure metadata/history for retries; clear active error.
+            document.error_message = None
+            document.processed_at = None
+            if isinstance(document.failure_metadata, dict):
+                document.failure_metadata = {
+                    **document.failure_metadata,
+                    "last_retry_requested_at": datetime.now(UTC).isoformat(),
+                    "status": "retrying",
+                }
 
         await db.commit()
         await db.refresh(document)
@@ -398,10 +489,22 @@ class DocumentService:
         db: AsyncSession,
         document: Document,
         error_message: str,
+        *,
+        stage: str | None = None,
+        task_id: str | None = None,
+        error_type: str | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> Document:
-        """Mark a document as failed with the given reason (PROCESSING/UPLOADED → FAILED)."""
+        """Mark a document as failed with a safe, user-facing reason."""
         return await self.set_status(
-            db, document, DocumentStatus.FAILED, error_message=error_message
+            db,
+            document,
+            DocumentStatus.FAILED,
+            error_message=error_message,
+            failure_stage=stage,
+            failure_task_id=task_id,
+            failure_error_type=error_type,
+            failure_extra=extra,
         )
 
     # ------------------------------------------------------------------ #
@@ -423,6 +526,64 @@ class DocumentService:
             document_id=str(document.id),
             owner_id=str(document.owner_id),
         )
+
+    # ------------------------------------------------------------------ #
+    # Retry failed processing (T061)                                      #
+    # ------------------------------------------------------------------ #
+
+    async def retry_document(
+        self,
+        db: AsyncSession,
+        document: Document,
+    ) -> UploadOutcome:
+        """Requeue a failed document for processing.
+
+        Only FAILED, non-deleted documents owned by the caller may be retried.
+        The document is moved to PROCESSING before dispatch so status is
+        consistent even if the worker starts immediately.
+        """
+        from app.core.exceptions import (
+            BadRequestError,
+            ResourceNotFoundError,
+            ServiceUnavailableError,
+        )
+
+        # ``get_owned_document`` normally filters deleted rows, but the service
+        # defends itself too so direct callers cannot retry a soft-deleted row.
+        if document.deleted_at is not None:
+            raise ResourceNotFoundError(
+                resource_type="Document", resource_id=str(document.id)
+            )
+        if DocumentStatus(str(document.status)) is not DocumentStatus.FAILED:
+            raise BadRequestError("Only failed documents can be retried")
+
+        await self.mark_processing(db, document)
+        try:
+            task_id = self.enqueue_document_processing(document.id)
+        except Exception as exc:
+            # The stored message is user-facing; keep the underlying exception
+            # out of it and record only its type in logs so no broker/credential
+            # detail can leak to clients.
+            await self.mark_failed(
+                db,
+                document,
+                "Failed to enqueue processing retry. Please try again later.",
+            )
+            logger.error(
+                "document_processing_retry_enqueue_failed",
+                document_id=str(document.id),
+                error_type=type(exc).__name__,
+            )
+            raise ServiceUnavailableError(
+                "Document retry could not be scheduled; please try again later"
+            ) from exc
+
+        logger.info(
+            "document_processing_retry_enqueued",
+            document_id=str(document.id),
+            task_id=task_id,
+        )
+        return UploadOutcome(document=document, is_duplicate=False, task_id=task_id)
 
     # ------------------------------------------------------------------ #
     # Background task dispatch (T029, T016 client)                        #

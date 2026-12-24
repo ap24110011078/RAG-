@@ -80,7 +80,7 @@ describe("DocumentList", () => {
     expect(screen.getByText("PDF is corrupt")).toBeInTheDocument();
   });
 
-  it("invokes delete for the selected document", () => {
+  it("asks for confirmation before deleting a document", () => {
     const onDelete = vi.fn();
     const document = makeDocument();
 
@@ -89,10 +89,32 @@ describe("DocumentList", () => {
       screen.getByRole("button", { name: "Delete quarterly-report.pdf" }),
     );
 
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Delete document?" })).toBeInTheDocument();
+    expect(screen.getByText(/This will remove/)).toHaveTextContent("quarterly-report.pdf");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete document" }));
+
+    expect(onDelete).toHaveBeenCalledTimes(1);
     expect(onDelete).toHaveBeenCalledWith(document.id);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("disables the delete button while a document is being removed", () => {
+  it("cancels deletion without calling the handler", () => {
+    const onDelete = vi.fn();
+    const document = makeDocument();
+
+    render(<DocumentList documents={[document]} onDelete={onDelete} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete quarterly-report.pdf" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("disables delete controls while a document is being removed", () => {
     const onDelete = vi.fn();
     const document = makeDocument();
 
@@ -107,6 +129,26 @@ describe("DocumentList", () => {
     expect(screen.getByRole("button", { name: "Delete quarterly-report.pdf" }))
       .toBeDisabled();
     expect(screen.getByText("Deleting…")).toBeInTheDocument();
+  });
+
+  it("prevents opening a second delete confirmation while a delete is in progress", () => {
+    const onDelete = vi.fn();
+    const deleting = makeDocument({ id: "id-1", filename: "first.pdf" });
+    const other = makeDocument({ id: "id-2", filename: "second.pdf" });
+
+    render(
+      <DocumentList
+        documents={[deleting, other]}
+        deletingId={deleting.id}
+        onDelete={onDelete}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete second.pdf" }));
+
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete second.pdf" })).toBeDisabled();
   });
 
   it("renders a loading state for the first fetch", () => {

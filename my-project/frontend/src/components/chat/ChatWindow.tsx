@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { ChatMessage, Citation } from "../../services/chat";
 
 export interface ChatWindowProps {
@@ -8,6 +8,7 @@ export interface ChatWindowProps {
   isSending?: boolean;
   error?: string | null;
   inputDisabled?: boolean;
+  scopeControls?: ReactNode;
   onSend: (content: string) => void | Promise<void>;
   onRetry?: () => void;
 }
@@ -75,6 +76,7 @@ export function ChatWindow({
   isSending = false,
   error = null,
   inputDisabled = false,
+  scopeControls = null,
   onSend,
   onRetry,
 }: ChatWindowProps) {
@@ -118,6 +120,8 @@ export function ChatWindow({
           Answers are grounded in your ingested documents and include citations.
         </p>
       </div>
+
+      {scopeControls}
 
       {error ? (
         <div

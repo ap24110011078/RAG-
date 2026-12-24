@@ -21,7 +21,9 @@ pipeline and existing rows are replaced (T041).
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from celery import Task
@@ -29,6 +31,7 @@ from celery_worker import celery_app
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
+from app.core.metrics import observe_document_processing
 from app.db.models import Document, DocumentStatus
 from app.db.session import async_session_factory
 from app.rag.chunker import ParentChildChunker
@@ -141,6 +144,7 @@ async def _run_pipeline(
     chunker: ParentChildChunker | None,
 ) -> dict[str, Any]:
     doc_id = str(document_uuid)
+    started = time.perf_counter()
     logger.info(
         "document_processing_task_started",
         task_id=task_id,
@@ -213,6 +217,10 @@ async def _run_pipeline(
             chunks=persisted.chunk_count,
             embedding_model=provider.model_name,
         )
+        try:
+            observe_document_processing("approved", time.perf_counter() - started)
+        except Exception:
+            pass
         return _result(
             "APPROVED",
             doc_id,
@@ -224,6 +232,10 @@ async def _run_pipeline(
         )
     except Exception as exc:  # noqa: BLE001 - terminal failure handling
         await _mark_failed(db, document_uuid, exc, task_id=task_id)
+        try:
+            observe_document_processing("failed", time.perf_counter() - started)
+        except Exception:
+            pass
         return {
             "status": DocumentStatus.FAILED.value,
             "document_id": doc_id,
@@ -236,6 +248,56 @@ class ProcessingFailure(RuntimeError):
     """Clear, user-facing pipeline failure (e.g. no extractable text)."""
 
 
+def _safe_error_message(message: str | None) -> str:
+    text = " ".join(str(message or "").split()).strip()
+    if not text:
+        return "Document processing failed. Please retry."
+    return text[:500]
+
+
+def _failure_metadata(
+    *,
+    message: str,
+    task_id: str | None,
+    exc: Exception,
+    previous: dict[str, Any] | None,
+) -> dict[str, Any]:
+    now = datetime.now(UTC).isoformat()
+    history: list[dict[str, Any]] = []
+    if isinstance(previous, dict):
+        prev_hist = previous.get("history")
+        if isinstance(prev_hist, list):
+            for item in prev_hist[-4:]:
+                if isinstance(item, dict):
+                    history.append({
+                        "message": _safe_error_message(item.get("message")),
+                        "stage": item.get("stage"),
+                        "task_id": item.get("task_id"),
+                        "error_type": item.get("error_type"),
+                        "occurred_at": item.get("occurred_at"),
+                    })
+        if previous.get("message") or previous.get("error_type"):
+            history.append({
+                "message": _safe_error_message(previous.get("message")),
+                "stage": previous.get("stage"),
+                "task_id": previous.get("task_id"),
+                "error_type": previous.get("error_type"),
+                "occurred_at": previous.get("occurred_at"),
+            })
+    compact: list[dict[str, Any]] = []
+    for item in history:
+        if not compact or compact[-1] != item:
+            compact.append(item)
+    return {
+        "message": _safe_error_message(message),
+        "stage": "processing",
+        "task_id": task_id,
+        "error_type": type(exc).__name__,
+        "occurred_at": now,
+        "history": compact[-5:],
+    }
+
+
 async def _mark_failed(
     db: AsyncSession,
     document_uuid: uuid.UUID,
@@ -243,28 +305,43 @@ async def _mark_failed(
     *,
     task_id: str | None,
 ) -> None:
-    message = _format_error(exc)
+    message = _safe_error_message(_format_error(exc))
     logger.error(
         "document_processing_failed",
         task_id=task_id,
         document_id=str(document_uuid),
-        error=message,
+        error_type=type(exc).__name__,
     )
     try:
         await db.rollback()
         document = await db.get(Document, document_uuid)
         if document is None:  # pragma: no cover - defensive
             return
-        if DocumentStatus(str(document.status)) is DocumentStatus.FAILED:
-            document.error_message = message
-            await db.commit()
-        else:
-            await document_service.mark_failed(db, document, message)
-    except Exception as marking_exc:  # pragma: no cover - DB unavailable
-        logger.error(
-            "document_processing_failed_to_mark_failed",
+        current = DocumentStatus(str(document.status))
+        if current not in {
+            DocumentStatus.UPLOADED,
+            DocumentStatus.PROCESSING,
+            DocumentStatus.FAILED,
+        }:
+            return
+        previous = document.failure_metadata if isinstance(document.failure_metadata, dict) else None
+        document.status = DocumentStatus.FAILED
+        document.error_message = message
+        document.processed_at = None
+        document.failed_at = datetime.now(UTC)
+        document.failure_metadata = _failure_metadata(
+            message=message,
+            task_id=task_id,
+            exc=exc,
+            previous=previous,
+        )
+        await db.commit()
+    except Exception:  # noqa: BLE001 - terminal fallback
+        await db.rollback()
+        logger.exception(
+            "document_processing_failure_persist_failed",
+            task_id=task_id,
             document_id=str(document_uuid),
-            error=str(marking_exc),
         )
 
 

@@ -47,9 +47,24 @@ router = APIRouter(prefix="/conversations", tags=["conversations"])
 
 
 class CreateConversationRequest(BaseModel):
-    """Optional title for a new conversation."""
+    """Optional title and document scope for a new conversation."""
 
     title: str | None = Field(default=None, max_length=512)
+    document_scope: list[uuid.UUID] | None = Field(
+        default=None,
+        max_length=100,
+        description="Optional owned document UUIDs to scope retrieval",
+    )
+
+
+class UpdateConversationScopeRequest(BaseModel):
+    """Replace a conversation's document scope; ``null`` clears it."""
+
+    document_scope: list[uuid.UUID] | None = Field(
+        default=None,
+        max_length=100,
+        description="Owned document UUIDs, or null to search all documents",
+    )
 
 
 class ConversationResponse(BaseModel):
@@ -59,6 +74,7 @@ class ConversationResponse(BaseModel):
 
     id: uuid.UUID
     title: str | None = None
+    document_scope: list[uuid.UUID] | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -93,9 +109,19 @@ class MessageListResponse(BaseModel):
 
 
 class ConversationMessageRequest(BaseModel):
-    """A new user message in an existing conversation."""
+    """A new user message in an existing conversation.
+
+    ``document_ids`` carries the conversation's active scope from the UI. When
+    empty, the conversation's persisted ``document_scope`` is used instead, so
+    older clients keep their previous unscoped behaviour.
+    """
 
     content: str = Field(min_length=1, max_length=2000)
+    document_ids: list[uuid.UUID] = Field(
+        default_factory=list,
+        max_length=100,
+        description="Optional owned document UUIDs to scope this message",
+    )
 
 
 class ConversationMessageResponse(BaseModel):
@@ -132,8 +158,36 @@ async def create_conversation(
         db,
         user_id=current_user.id,
         title=payload.title,
+        document_scope=payload.document_scope,
     )
     return ConversationResponse.model_validate(conversation)
+
+
+@router.patch(
+    "/{conversation_id}",
+    response_model=ConversationResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Replace a conversation's document scope",
+)
+async def update_conversation_scope(
+    payload: UpdateConversationScopeRequest,
+    conversation: Annotated[Conversation, Depends(get_owned_conversation)],
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ConversationResponse:
+    """Set or clear the documents that scope retrieval for a conversation.
+
+    Scope IDs are validated as owned, non-deleted documents. Invalid, deleted
+    or foreign IDs are rejected with a generic 400 so the API never discloses
+    whether another user's document exists.
+    """
+    updated = await conversation_service.set_document_scope(
+        db,
+        conversation_id=conversation.id,
+        user_id=current_user.id,
+        document_scope=payload.document_scope,
+    )
+    return ConversationResponse.model_validate(updated)
 
 
 @router.get(
@@ -210,6 +264,24 @@ async def add_message(
         user_id=current_user.id,
         limit=settings.conversation_history_limit,
     )
+    # The UI sends the active scope on every message. Fall back to the
+    # persisted conversation scope for older clients that omit it. Retrieval
+    # still enforces ownership/deletion, so unknown IDs simply yield no
+    # evidence and can never expose another user's document.
+    effective_scope: list[uuid.UUID] | None = (
+        list(payload.document_ids) if payload.document_ids else None
+    )
+    if effective_scope is None:
+        try:
+            effective_scope = [
+                value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+                for value in (conversation.document_scope or [])
+            ] or None
+        except (TypeError, ValueError):
+            # A legacy/corrupt scope must never block a conversation; fall
+            # back to unscoped retrieval (still owner-filtered).
+            effective_scope = None
+
     service = ChatService(
         embedding_provider=embedding_provider,
         llm_provider=llm_provider,
@@ -221,6 +293,7 @@ async def add_message(
             conversation_id=conversation.id,
             content=payload.content,
             history=history,
+            document_ids=effective_scope,
         )
     except (LLMProviderError, EmbeddingProviderError) as exc:
         raise llm_unavailable_error(exc) from exc
@@ -299,5 +372,6 @@ __all__ = [
     "CreateConversationRequest",
     "MessageListResponse",
     "MessageResponse",
+    "UpdateConversationScopeRequest",
     "router",
 ]

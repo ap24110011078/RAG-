@@ -1,0 +1,35 @@
+# Production-oriented override (no source bind mounts, no dev reload)
+# Usage:
+#   docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml up -d --build
+# Requires infra/.env with production secrets/URLs (never commit real values).
+services:
+  postgres:
+    ports: []
+    restart: unless-stopped
+
+  redis:
+    ports: []
+    restart: unless-stopped
+
+  backend:
+    environment:
+      DEBUG: "false"
+      LOG_LEVEL: INFO
+      LOG_FORMAT: json
+    volumes:
+      - storage_data:/app/storage
+    restart: unless-stopped
+
+  worker:
+    environment:
+      LOG_LEVEL: INFO
+      LOG_FORMAT: json
+    volumes:
+      - storage_data:/app/storage
+    restart: unless-stopped
+
+  frontend:
+    # For production, prefer serving built static assets behind a real reverse proxy.
+    # This override keeps the service internal-only; expose via your ingress/proxy.
+    ports: []
+    restart: unless-stopped

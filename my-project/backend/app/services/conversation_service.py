@@ -23,10 +23,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BadRequestError
-from app.db.models import Conversation, Message, MessageRole
+from app.db.models import Conversation, Document, Message, MessageRole
 
 DEFAULT_HISTORY_LIMIT = 100
 MAX_TITLE_CHARS = 120
+MAX_SCOPE_DOCUMENTS = 100
 
 _FOLLOW_UP_RE = re.compile(
     r"\b(?:"
@@ -48,12 +49,20 @@ class ConversationService:
         *,
         user_id: uuid.UUID,
         title: str | None = None,
+        document_scope: Sequence[uuid.UUID | str] | None = None,
     ) -> Conversation:
-        """Create and persist an empty conversation owned by ``user_id``."""
+        """Create and persist an empty conversation owned by ``user_id``.
+
+        ``document_scope`` is optional. When supplied, entries must be owned,
+        non-deleted documents; an empty/None scope preserves the existing
+        behaviour of searching across all the user's documents.
+        """
         cleaned_title = self._clean_title(title)
+        scope = await self.validate_document_scope(db, user_id, document_scope)
         conversation = Conversation(
             user_id=user_id,
             title=cleaned_title,
+            document_scope=[str(value) for value in scope],
             created_at=datetime.now(UTC),
             updated_at=datetime.now(UTC),
         )
@@ -61,6 +70,72 @@ class ConversationService:
         await db.commit()
         await db.refresh(conversation)
         return conversation
+
+    async def set_document_scope(
+        self,
+        db: AsyncSession,
+        *,
+        conversation_id: uuid.UUID | str,
+        user_id: uuid.UUID,
+        document_scope: Sequence[uuid.UUID | str] | None,
+    ) -> Conversation:
+        """Replace a conversation's document scope; ``None``/empty clears it.
+
+        Ownership is resolved through the same helper as the HTTP dependency,
+        so another user's conversation cannot be modified by supplying its id.
+        """
+        conversation = await self.get_conversation(
+            db, conversation_id=conversation_id, user_id=user_id
+        )
+        scope = await self.validate_document_scope(db, user_id, document_scope)
+        conversation.document_scope = [str(value) for value in scope]
+        conversation.updated_at = datetime.now(UTC)
+        await db.commit()
+        await db.refresh(conversation)
+        return conversation
+
+    async def validate_document_scope(
+        self,
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        document_ids: Sequence[uuid.UUID | str] | None,
+    ) -> list[uuid.UUID]:
+        """Validate scope IDs as owned, non-deleted documents.
+
+        Raises:
+            BadRequestError: Too many IDs, invalid UUIDs, or any ID that is
+                missing, deleted, or owned by another user. A single generic
+                error avoids disclosing which documents exist for other users.
+        """
+        if not document_ids:
+            return []
+        if len(document_ids) > MAX_SCOPE_DOCUMENTS:
+            raise BadRequestError(
+                f"At most {MAX_SCOPE_DOCUMENTS} documents can scope a conversation"
+            )
+
+        parsed: list[uuid.UUID] = []
+        for value in document_ids:
+            try:
+                document_id = value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+            except (TypeError, ValueError) as exc:
+                raise BadRequestError(f"Invalid document id: {value!r}") from exc
+            if document_id not in parsed:
+                parsed.append(document_id)
+
+        result = await db.execute(
+            select(Document.id).where(
+                Document.id.in_(parsed),
+                Document.owner_id == user_id,
+                Document.deleted_at.is_(None),
+            )
+        )
+        allowed = {row[0] for row in result.all()}
+        if len(allowed) != len(parsed):
+            raise BadRequestError(
+                "One or more scoped documents are unavailable or not owned by you"
+            )
+        return parsed
 
     async def list_conversations(
         self,

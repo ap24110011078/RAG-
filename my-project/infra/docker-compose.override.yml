@@ -1,0 +1,24 @@
+# Local development overrides (auto-loaded by docker compose)
+# Usage: docker compose -f infra/docker-compose.yml -f infra/docker-compose.override.yml up --build
+services:
+  backend:
+    environment:
+      DEBUG: "true"
+      LOG_LEVEL: DEBUG
+    command: uvicorn app:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - ../backend:/app
+      - storage_data:/app/storage
+
+  worker:
+    environment:
+      LOG_LEVEL: DEBUG
+    volumes:
+      - ../backend:/app/backend
+      - ../worker:/app/worker
+      - storage_data:/app/storage
+
+  frontend:
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000/api
+    command: npm run dev -- --host 0.0.0.0 --port 5173

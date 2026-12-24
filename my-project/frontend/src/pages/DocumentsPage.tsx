@@ -71,6 +71,9 @@ export function DocumentsPage() {
   };
 
   const handleDelete = async (documentId: string) => {
+    if (deletingId) {
+      return;
+    }
     setDeletingId(documentId);
     setError(null);
     try {

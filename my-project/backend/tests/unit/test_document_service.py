@@ -437,7 +437,13 @@ async def test_enqueue_failure_marks_document_failed(
     document = result.scalar_one()
     assert document.status == DocumentStatus.FAILED
     assert document.error_message is not None
-    assert "broker down" in document.error_message
+    assert "broker down" not in document.error_message.lower()
+    assert "could not be scheduled" in document.error_message.lower()
+    assert isinstance(document.failure_metadata, dict)
+    assert document.failure_metadata.get("stage") == "enqueue"
+    assert document.failure_metadata.get("error_type") == "RuntimeError"
+    assert document.failed_at is not None
+    assert document.failure_metadata.get("history") == []
 
 
 # ============================================================================

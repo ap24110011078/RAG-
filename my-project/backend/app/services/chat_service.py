@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.metrics import observe_retrieval_latency
 from app.db.models import Message
 from app.rag.citation_builder import Citation, citations_as_dicts
 from app.rag.embedding_provider import EmbeddingProvider, get_embedding_provider
@@ -132,6 +133,10 @@ class ChatService:
         ranked = HybridRanker().fuse(semantic=semantic, keyword=keyword)
         prompt = self.prompt_builder.build(cleaned_standalone, ranked)
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        try:
+            observe_retrieval_latency("chat_retrieval", (time.perf_counter() - started))
+        except Exception:
+            pass
 
         retrieval_metadata: dict[str, Any] = {
             "top_k": self.top_k,
@@ -204,8 +209,14 @@ class ChatService:
         conversation_id: uuid.UUID,
         content: str,
         history: Sequence[Message],
+        document_ids: Sequence[uuid.UUID | str] | None = None,
     ) -> ChatAnswer:
-        """Rewrite a conversation follow-up and generate its grounded answer."""
+        """Rewrite a conversation follow-up and generate its grounded answer.
+
+        ``document_ids`` is the effective scope (conversation scope, optionally
+        narrowed by the message). Ownership and deletion are enforced again by
+        the retriever, so an invalid scope simply yields no evidence.
+        """
         from app.services.conversation_service import conversation_service
 
         standalone = conversation_service.rewrite_standalone_query(content, history)
@@ -214,6 +225,7 @@ class ChatService:
             user_id=user_id,
             query=content,
             standalone_query=standalone,
+            document_ids=document_ids,
         )
 
     def _resolve_embedding_provider(self) -> EmbeddingProvider:

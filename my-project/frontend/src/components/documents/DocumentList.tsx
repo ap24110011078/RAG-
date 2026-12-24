@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { DocumentRecord, DocumentStatus } from "../../services/documents";
 
 const STATUS_STYLES: Record<DocumentStatus, string> = {
@@ -66,6 +67,35 @@ export function DocumentList({
   onRefresh,
 }: DocumentListProps) {
   const count = total ?? documents.length;
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const pendingDocument = pendingDeleteId
+    ? documents.find((document) => document.id === pendingDeleteId) ?? null
+    : null;
+  const isDeletingPending =
+    pendingDeleteId !== null && deletingId === pendingDeleteId;
+
+  const handleRequestDelete = (documentId: string) => {
+    if (deletingId) {
+      return;
+    }
+    setPendingDeleteId(documentId);
+  };
+
+  const handleCancelDelete = () => {
+    if (isDeletingPending) {
+      return;
+    }
+    setPendingDeleteId(null);
+  };
+
+  const handleConfirmDelete = () => {
+    if (!pendingDocument || !onDelete || isDeletingPending || deletingId) {
+      return;
+    }
+    const id = pendingDocument.id;
+    setPendingDeleteId(null);
+    onDelete(id);
+  };
 
   return (
     <section
@@ -144,6 +174,7 @@ export function DocumentList({
               {documents.map((document) => {
                 const fileSize = formatFileSize(document.file_size_bytes);
                 const isDeleting = deletingId === document.id;
+                const isConfirming = pendingDeleteId === document.id;
                 return (
                   <tr key={document.id} className="hover:bg-gray-50">
                     <td className="px-6 py-4 align-top">
@@ -181,9 +212,11 @@ export function DocumentList({
                       <td className="px-6 py-4 text-right align-top">
                         <button
                           type="button"
-                          onClick={() => onDelete(document.id)}
-                          disabled={isDeleting}
+                          onClick={() => handleRequestDelete(document.id)}
+                          disabled={isDeleting || deletingId !== null}
                           aria-label={`Delete ${document.filename}`}
+                          aria-haspopup="dialog"
+                          aria-expanded={isConfirming}
                           className="rounded-md border border-red-200 bg-white px-3 py-1.5 text-sm font-medium text-red-700 shadow-sm transition-colors hover:bg-red-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                           {isDeleting ? "Deleting…" : "Delete"}
@@ -197,6 +230,48 @@ export function DocumentList({
           </table>
         </div>
       )}
+
+      {pendingDocument && onDelete ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-document-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              handleCancelDelete();
+            }
+          }}
+        >
+          <div className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl">
+            <h3 id="delete-document-title" className="text-lg font-semibold text-gray-900">
+              Delete document?
+            </h3>
+            <p className="mt-2 text-sm text-gray-600">
+              This will remove <span className="font-medium text-gray-900">{pendingDocument.filename}</span> from
+              your documents. This action cannot be undone.
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={handleCancelDelete}
+                disabled={isDeletingPending}
+                className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={isDeletingPending}
+                className="rounded-md border border-red-300 bg-red-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-red-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isDeletingPending ? "Deleting…" : "Delete document"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

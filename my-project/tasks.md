@@ -159,7 +159,7 @@
 - [P] T077 Add API docs and README sections describing auth, document ingestion, chat, and evaluation.
 - [P] T078 Add end-to-end or smoke tests to validate the full upload-to-answer flow.
 - [P] T079 Add code cleanup, type checking, and formatting enforcement for backend and frontend.
-- [P] T080 Add observability documentation and runtime guidance for logs, health checks, and failure handling.
+- [x] T080 Add observability documentation and runtime guidance for logs, health checks, and failure handling.
 
 ---
 

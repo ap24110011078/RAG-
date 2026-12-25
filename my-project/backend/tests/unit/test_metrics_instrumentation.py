@@ -302,13 +302,7 @@ async def test_evaluation_records_error_outcome_metric(
     async def failing_generate(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("provider offline")
 
-    from app.services import evaluation_service
-
-    monkeypatch.setattr(
-        evaluation_service.chat_service,
-        "generate_answer",
-        failing_generate,
-    )
+    monkeypatch.setattr(ChatService, "generate_answer", failing_generate)
 
     case = get_case("revenue_growth_2024")
     result = await evaluate_case(

@@ -17,18 +17,21 @@ def test_metric_helpers_record_expected_low_cardinality_labels() -> None:
     task_dur = Histogram('celery_task_duration_seconds_t', 't', ['task_name'], registry=reg, buckets=(0.1,1.0))
     retrieval = Histogram('retrieval_latency_seconds_t', 't', ['operation'], registry=reg, buckets=(0.01,1.0))
     doc = Histogram('document_processing_duration_seconds_t', 't', ['status'], registry=reg, buckets=(0.1,1.0))
+    doc_failures = Counter('document_processing_failures_total_t', 't', registry=reg)
     eval_total = Counter('evaluation_cases_total_t', 't', ['status'], registry=reg)
     eval_score = Histogram('evaluation_case_score_t', 't', registry=reg, buckets=(0.5,1.0))
 
     # Patch module collectors to isolated registry collectors.
     old = (metrics.CELERY_TASKS_SUBMITTED_TOTAL, metrics.CELERY_TASKS_PROCESSED_TOTAL, metrics.CELERY_TASK_DURATION_SECONDS,
-           metrics.RETRIEVAL_LATENCY_SECONDS, metrics.DOCUMENT_PROCESSING_DURATION_SECONDS, metrics.EVALUATION_CASES_TOTAL, metrics.EVALUATION_SCORE)
+           metrics.RETRIEVAL_LATENCY_SECONDS, metrics.DOCUMENT_PROCESSING_DURATION_SECONDS,
+           metrics.DOCUMENT_PROCESSING_FAILURES_TOTAL, metrics.EVALUATION_CASES_TOTAL, metrics.EVALUATION_SCORE)
     try:
         metrics.CELERY_TASKS_SUBMITTED_TOTAL = task_total
         metrics.CELERY_TASKS_PROCESSED_TOTAL = task_done
         metrics.CELERY_TASK_DURATION_SECONDS = task_dur
         metrics.RETRIEVAL_LATENCY_SECONDS = retrieval
         metrics.DOCUMENT_PROCESSING_DURATION_SECONDS = doc
+        metrics.DOCUMENT_PROCESSING_FAILURES_TOTAL = doc_failures
         metrics.EVALUATION_CASES_TOTAL = eval_total
         metrics.EVALUATION_SCORE = eval_score
 
@@ -42,6 +45,7 @@ def test_metric_helpers_record_expected_low_cardinality_labels() -> None:
         assert _sample_value(reg, 'celery_tasks_processed_total_t_total', {'task_name': 'tasks.document_processing.process_document', 'status': 'SUCCESS'}) == 1.0
         assert _sample_value(reg, 'retrieval_latency_seconds_t_count', {'operation': 'chat_retrieval'}) == 1.0
         assert _sample_value(reg, 'document_processing_duration_seconds_t_count', {'status': 'failed'}) == 1.0
+        assert _sample_value(reg, 'document_processing_failures_total_t_total', {}) == 1.0
         assert _sample_value(reg, 'evaluation_cases_total_t_total', {'status': 'PASSED'}) == 1.0
         assert _sample_value(reg, 'evaluation_case_score_t_count', {}) == 1.0
 
@@ -51,7 +55,8 @@ def test_metric_helpers_record_expected_low_cardinality_labels() -> None:
         assert set(eval_total._labelnames) == {'status'}
     finally:
         (metrics.CELERY_TASKS_SUBMITTED_TOTAL, metrics.CELERY_TASKS_PROCESSED_TOTAL, metrics.CELERY_TASK_DURATION_SECONDS,
-         metrics.RETRIEVAL_LATENCY_SECONDS, metrics.DOCUMENT_PROCESSING_DURATION_SECONDS, metrics.EVALUATION_CASES_TOTAL, metrics.EVALUATION_SCORE) = old
+         metrics.RETRIEVAL_LATENCY_SECONDS, metrics.DOCUMENT_PROCESSING_DURATION_SECONDS,
+         metrics.DOCUMENT_PROCESSING_FAILURES_TOTAL, metrics.EVALUATION_CASES_TOTAL, metrics.EVALUATION_SCORE) = old
 
 
 def test_metric_helpers_do_not_raise_on_collector_failure() -> None:
